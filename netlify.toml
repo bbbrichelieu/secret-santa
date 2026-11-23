@@ -1,0 +1,23 @@
+[build]
+  publish = "public"
+
+[functions]
+  node_bundler = "esbuild"
+
+# Everyone's private links (/p/...) and the organizer page (/o/...) load the same app.
+[[redirects]]
+  from = "/o/*"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/p/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Referrer-Policy = "no-referrer"
+    X-Robots-Tag = "noindex, nofollow"
+    X-Content-Type-Options = "nosniff"
