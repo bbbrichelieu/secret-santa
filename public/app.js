@@ -9,6 +9,11 @@
 
   const DEMO = !!window.__SANTA_DEMO__;
 
+  // ---------------------------------------------------------------- site owner settings
+  // contact: an email address people can write to about their data (shown on the privacy page).
+  // Leave it empty and the privacy page tells people to ask their organizer instead.
+  const SITE = { contact: '' };
+
   // ---------------------------------------------------------------- choices
   const BUDGETS = [10, 15, 20, 25, 30, 50, 75, 100];
   const THEMES = ['Cozy', 'Handmade', 'Books', 'Food & treats', 'Silly', 'Practical'];
@@ -343,6 +348,11 @@
   // ================================================================ START PAGE
   function viewLanding() {
     const saved = store.get('santa:saved', []);
+    const flash = store.get('santa:flash', null);
+    if (flash) {
+      store.set('santa:flash', null);
+      setTimeout(() => toast(flash), 200);
+    }
     const name = h('input', { type: 'text', placeholder: 'Family Christmas', autocomplete: 'off', maxlength: 80 });
     const yourName = h('input', { type: 'text', placeholder: 'Your first name', autocomplete: 'given-name', maxlength: 40 });
     const yourPhone = h('input', { type: 'tel', placeholder: '(714) 555-0123', autocomplete: 'tel', inputmode: 'tel' });
@@ -399,7 +409,8 @@
         h('section', { class: 'hero' },
           h('div', { class: 'hero-art', html: heroEnvelopeSVG() }),
           h('h1', null, 'Draw names, seal the letters, share wish lists.'),
-          h('p', { class: 'lede' }, 'Each person gets a private text with a sealed letter from Santa that says who they’re shopping for, plus that person’s wish list. Nobody needs an app or an account.')
+          h('p', { class: 'lede' }, 'Each person gets a private text with a sealed letter from Santa that says who they’re shopping for, plus that person’s wish list. Nobody needs an app or an account.'),
+          h('p', { class: 'small muted' }, 'Free to use. Everything is deleted a month after your exchange, or sooner if you delete it yourself.')
         ),
         saved.length
           ? h('section', { class: 'panel' },
@@ -409,7 +420,7 @@
           : null,
         form
       ),
-      h('footer', { class: 'foot' }, 'Matches are drawn and kept on the server. The organizer can’t see who has who.')
+      h('footer', { class: 'foot' }, 'Matches are drawn and kept on the server. The organizer can’t see who has who. ', link('/privacy', 'Privacy'))
     );
   }
   function heroEnvelopeSVG() {
@@ -633,10 +644,29 @@
           h('div', { class: 'row', style: 'margin-top:.5rem' },
             h('button', { type: 'button', class: 'btn btn-ghost btn-sm', style: 'padding-left:0', onclick: () => editDetails(st) }, 'Edit details'),
             me ? link('/p/' + me.key, 'Open my own letter', 'btn btn-ghost btn-sm') : null)),
-        banner, stepPeople, stepRules, stepInvite, stepDraw, stepSend, extras
+        banner, stepPeople, stepRules, stepInvite, stepDraw, stepSend, extras,
+        h('section', { class: 'panel' },
+          h('h3', null, 'When it’s over'),
+          h('p', { class: 'small muted', style: 'margin-top:.25rem' },
+            `This exchange and everyone’s links, wish lists and notes will be deleted automatically on ${longDate(g.deleteOn)}. You can delete it all sooner.`),
+          h('button', { type: 'button', class: 'btn btn-danger btn-sm', style: 'margin-top:.75rem', onclick: () => deleteExchange(st) }, 'Delete this exchange'))
       ),
-      h('footer', { class: 'foot' }, 'Bookmark this page. It’s the only way back to the organizer tools.')
+      h('footer', { class: 'foot' }, 'Bookmark this page. It’s the only way back to the organizer tools. ', link('/privacy', 'Privacy'))
     );
+  }
+
+  async function deleteExchange(st) {
+    const g = st.data.group;
+    const ok = await confirmBox(`Delete ${g.name}?`, 'Everyone’s links, wish lists and notes are erased right away, and the matches are gone for good. This can’t be undone.', 'Delete everything', 'btn btn-danger');
+    if (!ok) return;
+    try {
+      await api('DELETE', '/admin', st.key);
+      store.set('santa:saved', store.get('santa:saved', []).filter((e) => e.key !== st.key && !st.data.people.some((p) => p.key === e.key)));
+      store.set('santa:flash', `${g.name} is deleted.`);
+      navigate('/');
+    } catch (err) {
+      toast(err.message, { error: true });
+    }
   }
 
   function sendRow(st, p, kind) {
@@ -768,7 +798,7 @@
       h('main', { class: 'wrap' },
         h('div', { class: 'tabs', role: 'tablist' }, tabBtn('letter', 'Your letter'), tabBtn('wish', 'Your wish list', unreadFromSanta(pt))),
         body),
-      h('footer', { class: 'foot' }, `Organized by ${g.organizerName}. This link is just for you, so don’t forward it.`),
+      h('footer', { class: 'foot' }, `Organized by ${g.organizerName}. This link is just for you, so don’t forward it. Everything here is deleted on ${longDate(g.deleteOn)}. `, link('/privacy', 'Privacy')),
       h('div', { class: 'savebar is-quiet', id: 'savebar' }, 'Saved')
     );
   }
@@ -1083,9 +1113,37 @@
     }
   }
 
+  // ================================================================ PRIVACY PAGE
+  function viewPrivacy() {
+    const section = (title, ...paras) => h('section', { style: 'margin-top:2rem' }, h('h2', null, title), paras.map((t) => h('p', { style: 'margin-top:.5rem' }, t)));
+    $app().replaceChildren(
+      topbar(),
+      h('main', { class: 'wrap', style: 'max-width:34rem' },
+        h('h1', { style: 'padding-top:1rem' }, 'Privacy'),
+        h('p', { class: 'lede', style: 'margin-top:.75rem' }, 'This site keeps only what an exchange needs to run, and deletes it when the exchange is over.'),
+        section('What’s stored',
+          'The exchange’s name, spending limit, day and place. Each person’s first name and mobile number, as typed in by the organizer. Wish lists, interests, sizes and notes that people add themselves. Anonymous notes between a Santa and their person. When each person last opened their page.'),
+        section('Who can see what',
+          'The organizer sees names, numbers, and whether each person has started a wish list or opened their letter. The organizer never sees who drew whom.',
+          'Each person sees only their own match and that person’s wish list. Anonymous notes never show who the Santa is.',
+          'Anyone with a person’s private link can see that person’s page, so links shouldn’t be forwarded.'),
+        section('Texts',
+          'This site never sends texts on its own. The organizer sends each one from their own phone.'),
+        section('No ads, no selling',
+          'Nothing is sold or shared, and there are no ads or trackers. Visitor addresses are never stored; only a scrambled fingerprint is kept for a day to stop people from creating hundreds of exchanges.'),
+        section('Deleting',
+          'Each exchange is deleted automatically 30 days after its exchange day, or 120 days after it was created if no day was set. The organizer can delete it sooner with Delete this exchange at the bottom of the organizer page. That erases every link, wish list and note right away.',
+          SITE.contact ? `Questions, or want something removed? Email ${SITE.contact}.` : 'Want something removed sooner? Ask your organizer to delete the exchange.'),
+        h('p', { style: 'margin-top:2rem' }, link('/', 'Back to the start page', 'btn btn-outline'))
+      ),
+      h('footer', { class: 'foot' }, 'Secret Santa')
+    );
+  }
+
   // ================================================================ boot
   function start() {
     const path = currentPath();
+    if (/^\/privacy\/?$/.test(path)) return viewPrivacy();
     const m = /^\/(o|p)\/([A-Za-z0-9]{10,40})\/?$/.exec(path);
     if (m && m[1] === 'o') return viewOrganizer(m[2]);
     if (m && m[1] === 'p') return viewParticipant(m[2]);

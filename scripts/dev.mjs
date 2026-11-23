@@ -21,7 +21,7 @@ process.env.NETLIFY_BLOBS_CONTEXT = Buffer.from(
 ).toString('base64');
 const { default: api } = await import('../netlify/functions/api.mjs');
 
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.txt': 'text/plain' };
 const PORT = Number(process.env.PORT || 8888);
 
 http.createServer(async (req, res) => {
@@ -30,13 +30,14 @@ http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) {
       const chunks = [];
       for await (const c of req) chunks.push(c);
-      const response = await api(new Request(url, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }));
+      const context = { ip: req.socket.remoteAddress, deploy: { context: 'dev' } };
+      const response = await api(new Request(url, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), context);
       res.writeHead(response.status, Object.fromEntries(response.headers));
       res.end(await response.text());
       return;
     }
     let file = url.pathname;
-    if (file === '/' || /^\/(o|p)\//.test(file)) file = '/index.html';
+    if (file === '/' || file === '/privacy' || /^\/(o|p)\//.test(file)) file = '/index.html';
     const full = normalize(join(publicDir, file));
     if (!full.startsWith(publicDir)) throw new Error('bad path');
     const body = await readFile(full);

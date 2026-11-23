@@ -1,20 +1,10 @@
 // Netlify Function: every request to /api/* lands here.
-// The real logic lives in lib/core.mjs; this file just connects it to
+// The real logic lives in lib/core.mjs; this file connects it to
 // Netlify Blobs (the free built-in database) and to the web request.
-import { getStore } from '@netlify/blobs';
 import { handleApi } from '../../lib/core.mjs';
+import { blobStore, storeNameFor } from '../../lib/blob-store.mjs';
 
-function blobStore() {
-  const blobs = getStore({ name: 'secret-santa', consistency: 'strong' });
-  return {
-    get: (key) => blobs.get(key, { type: 'json' }),
-    set: (key, value) => blobs.setJSON(key, value),
-    del: (key) => blobs.delete(key),
-    list: async (prefix) => (await blobs.list({ prefix })).blobs.map((b) => b.key),
-  };
-}
-
-export default async (req) => {
+export default async (req, context) => {
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/api/, '') || '/';
   const auth = req.headers.get('authorization') || '';
@@ -27,7 +17,8 @@ export default async (req) => {
       body = {};
     }
   }
-  const { status, data } = await handleApi({ method: req.method, path, token, body }, blobStore());
+  const store = blobStore(storeNameFor(context?.deploy?.context));
+  const { status, data } = await handleApi({ method: req.method, path, token, body, clientIp: context?.ip || '' }, store);
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },

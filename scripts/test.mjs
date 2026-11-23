@@ -70,13 +70,17 @@ process.env.NETLIFY_BLOBS_CONTEXT = Buffer.from(
 ).toString('base64');
 
 const { default: handler } = await import('../netlify/functions/api.mjs');
-async function call(method, path, key, body) {
+const { cleanupExpired, expiryDate } = await import('../lib/core.mjs');
+const { blobStore } = await import('../lib/blob-store.mjs');
+const LIVE = { ip: '203.0.113.7', deploy: { context: 'production' } };
+async function call(method, path, key, body, context = LIVE) {
   const res = await handler(
     new Request('http://localhost/api' + path, {
       method,
       headers: { 'content-type': 'application/json', ...(key ? { authorization: 'Bearer ' + key } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-    })
+    }),
+    context
   );
   return { status: res.status, data: await res.json() };
 }
@@ -243,6 +247,65 @@ await test('api: removing a person removes their link', async () => {
   const r = await call('DELETE', `/admin/people/${idOf('Sam')}`, admin);
   assert.equal(r.data.people.length, 5);
   assert.equal((await call('GET', '/me', samKey)).status, 404);
+});
+
+// ---------- public-ready features ----------
+await test('expiry: 30 days after the exchange day, or 120 days after creation', () => {
+  assert.equal(expiryDate({ date: '2026-12-20', createdAt: '2026-11-01T00:00:00.000Z' }), '2027-01-19');
+  assert.equal(expiryDate({ date: '', createdAt: '2026-11-01T08:00:00.000Z' }), '2027-03-01');
+});
+
+await test('api: the organizer and each person see the delete date', async () => {
+  const a = await call('GET', '/admin', admin);
+  assert.equal(a.data.group.deleteOn, '2027-01-19');
+  const m = await call('GET', '/me', keyOf('Maria'));
+  assert.equal(m.data.group.deleteOn, '2027-01-19');
+});
+
+await test('cleanup: deletes only exchanges past their delete date', async () => {
+  const old = await call('POST', '/groups', null, { name: 'Last year', organizerName: 'Pat', date: '2025-12-20' }, { ip: '198.51.100.1', deploy: { context: 'production' } });
+  await call('POST', '/admin/people', old.data.adminKey, { name: 'Lee', phone: '' });
+  const r = await cleanupExpired(blobStore('secret-santa'), new Date('2026-11-23T12:00:00Z'));
+  assert.equal(r.deleted, 1);
+  assert.equal((await call('GET', '/admin', old.data.adminKey)).status, 404);
+  assert.equal((await call('GET', '/admin', admin)).status, 200, 'this season’s exchange is kept');
+});
+
+await test('api: the organizer can delete an exchange, and every link stops working', async () => {
+  const g = await call('POST', '/groups', null, { name: 'Office', organizerName: 'Sam', organizerPhone: '' }, { ip: '198.51.100.2', deploy: { context: 'production' } });
+  let v;
+  for (const name of ['Ana', 'Ben', 'Cy']) v = (await call('POST', '/admin/people', g.data.adminKey, { name, phone: '' })).data;
+  await call('PUT', '/me/wish', v.people[1].key, { wish: { items: [{ title: 'Mug' }] } });
+  await call('POST', '/admin/draw', g.data.adminKey);
+  const store = blobStore('secret-santa');
+  const before = (await store.list('')).length;
+  const r = await call('DELETE', '/admin', g.data.adminKey);
+  assert.equal(r.data.deleted, true);
+  assert.equal((await call('GET', '/admin', g.data.adminKey)).status, 404);
+  for (const p of v.people) assert.equal((await call('GET', '/me', p.key)).status, 404);
+  const after = await store.list('');
+  assert.ok(!after.some((k) => k.includes(g.data.groupId)), 'nothing left with this exchange id');
+  assert.ok(after.length < before);
+});
+
+await test('api: one visitor can start 5 exchanges an hour, then gets a clear message', async () => {
+  const ctx = { ip: '192.0.2.50', deploy: { context: 'production' } };
+  for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/groups', null, { name: 'G' + i, organizerName: 'X' }, ctx)).status, 200);
+  const sixth = await call('POST', '/groups', null, { name: 'G6', organizerName: 'X' }, ctx);
+  assert.equal(sixth.status, 429);
+  assert.match(sixth.data.error, /lot of exchanges/);
+  const other = await call('POST', '/groups', null, { name: 'Other', organizerName: 'Y' }, { ip: '192.0.2.51', deploy: { context: 'production' } });
+  assert.equal(other.status, 200, 'a different visitor is not affected');
+  const keys = await blobStore('secret-santa').list('rate/');
+  assert.ok(keys.every((k) => !k.includes('192.0.2')), 'addresses are never stored as-is');
+});
+
+await test('previews use separate test data from the live site', async () => {
+  const preview = { ip: '198.51.100.9', deploy: { context: 'deploy-preview' } };
+  const g = await call('POST', '/groups', null, { name: 'Preview test', organizerName: 'Q' }, preview);
+  assert.equal((await call('GET', '/admin', g.data.adminKey, null, preview)).status, 200);
+  assert.equal((await call('GET', '/admin', g.data.adminKey)).status, 404, 'the live site never sees preview data');
+  assert.equal((await call('GET', '/admin', admin, null, preview)).status, 404, 'previews never see live data');
 });
 
 await server.stop();
