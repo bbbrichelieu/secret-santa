@@ -9,6 +9,11 @@
 
   const DEMO = !!window.__SANTA_DEMO__;
 
+  // ---------------------------------------------------------------- site owner settings
+  // contact: an email address people can write to about their data (shown on the privacy page).
+  // Leave it empty and the privacy page tells people to ask their organizer instead.
+  const SITE = { contact: '' };
+
   // ---------------------------------------------------------------- choices
   const BUDGETS = [10, 15, 20, 25, 30, 50, 75, 100];
   const THEMES = ['Cozy', 'Handmade', 'Books', 'Food & treats', 'Silly', 'Practical'];
@@ -88,6 +93,19 @@
     store.set('santa:saved', list.slice(0, 12));
   }
 
+  // A random code for this browser, so people can undo their own claims on shared lists.
+  let memoryClaimer = null;
+  function deviceClaimer() {
+    let t = store.get('santa:claimer', null);
+    if (!t) {
+      const bytes = crypto.getRandomValues(new Uint8Array(22));
+      t = memoryClaimer || Array.from(bytes, (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[b % 62]).join('');
+      memoryClaimer = t;
+      store.set('santa:claimer', t);
+    }
+    return t;
+  }
+
   // ---------------------------------------------------------------- formatting
   const money = (n) => (n == null ? '' : n % 1 ? `$${n.toFixed(2)}` : `$${n}`);
   function longDate(iso) {
@@ -121,11 +139,13 @@
     }
   }
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  /** "Dec 12" for a timestamp, in the viewer's own time zone. */
+  const dayOf = (ts) => (ts ? new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
 
   // ---------------------------------------------------------------- API
-  async function api(method, path, key, body) {
+  async function api(method, path, key, body, headers = {}) {
     if (window.__SANTA_LOCAL_API__) {
-      const r = await window.__SANTA_LOCAL_API__({ method, path, token: key, body });
+      const r = await window.__SANTA_LOCAL_API__({ method, path, token: key, body, claimer: headers['x-claimer'] });
       if (r.status >= 400) throw new Error(r.data.error);
       return JSON.parse(JSON.stringify(r.data));
     }
@@ -133,7 +153,7 @@
     try {
       res = await fetch('/api' + path, {
         method,
-        headers: { 'content-type': 'application/json', ...(key ? { authorization: 'Bearer ' + key } : {}) },
+        headers: { 'content-type': 'application/json', ...(key ? { authorization: 'Bearer ' + key } : {}), ...headers },
         body: body ? JSON.stringify(body) : undefined,
         cache: 'no-store',
       });
@@ -210,6 +230,7 @@
     invite: (g, p, url) =>
       `🎄 ${p.name}, you're in the ${g.name} Secret Santa! Tap here to add your wish list and the things you're into: ${url} Once names are drawn, you'll get one more text, and your sealed letter will show up at this same link.`,
     reminder: (g, p, url) => `🎁 ${g.name} reminder: check your person's wish list and update yours here: ${url}`,
+    lists: (g, p, url) => `🎁 ${g.name}: everyone's wish lists are open now! See them and mark what you're getting so nobody doubles up: ${url}`,
     organizer: (g, url) => `Your organizer page for ${g.name}. Keep this link to yourself: ${url}`,
   };
   const personUrl = (p) => `${origin()}/p/${p.key}`;
@@ -343,6 +364,11 @@
   // ================================================================ START PAGE
   function viewLanding() {
     const saved = store.get('santa:saved', []);
+    const flash = store.get('santa:flash', null);
+    if (flash) {
+      store.set('santa:flash', null);
+      setTimeout(() => toast(flash), 200);
+    }
     const name = h('input', { type: 'text', placeholder: 'Family Christmas', autocomplete: 'off', maxlength: 80 });
     const yourName = h('input', { type: 'text', placeholder: 'Your first name', autocomplete: 'given-name', maxlength: 40 });
     const yourPhone = h('input', { type: 'tel', placeholder: '(714) 555-0123', autocomplete: 'tel', inputmode: 'tel' });
@@ -399,19 +425,51 @@
         h('section', { class: 'hero' },
           h('div', { class: 'hero-art', html: heroEnvelopeSVG() }),
           h('h1', null, 'Draw names, seal the letters, share wish lists.'),
-          h('p', { class: 'lede' }, 'Each person gets a private text with a sealed letter from Santa that says who they’re shopping for, plus that person’s wish list. Nobody needs an app or an account.')
+          h('p', { class: 'lede' }, 'Each person gets a private text with a sealed letter from Santa that says who they’re shopping for, plus that person’s wish list. Nobody needs an app or an account.'),
+          h('p', { class: 'small muted' }, 'Free to use. Phone numbers are erased a month after your exchange, and you can delete everything whenever you like.')
         ),
         saved.length
           ? h('section', { class: 'panel' },
               h('h3', null, 'On this phone'),
-              h('ul', { class: 'saved-list' }, saved.map((s) =>
-                h('li', null, link((s.kind === 'organizer' ? '/o/' : '/p/') + s.key, [s.name, h('span', null, s.kind === 'organizer' ? 'Organizer page' : 'My letter')])))))
+              h('ul', { class: 'saved-list' }, saved.map((s) => {
+                const [prefix, label] = { organizer: ['/o/', 'Organizer page'], letter: ['/p/', 'My letter'], list: ['/l/', 'My wish list'], shared: ['/s/', 'Shared with me'] }[s.kind] || ['/p/', ''];
+                return h('li', null, link(prefix + s.key, [s.name, h('span', null, label)]));
+              })))
           : null,
-        form
+        form,
+        listStarter()
       ),
-      h('footer', { class: 'foot' }, 'Matches are drawn and kept on the server. The organizer can’t see who has who.')
+      h('footer', { class: 'foot' }, 'Matches are drawn and kept on the server. The organizer can’t see who has who. ', link('/privacy', 'Privacy'))
     );
   }
+  /** "Just want a wish list?" on the start page. */
+  function listStarter() {
+    const name = h('input', { type: 'text', placeholder: 'Your first name', autocomplete: 'given-name', maxlength: 40 });
+    const go = h('button', { type: 'submit', class: 'btn btn-outline' }, 'Make my list');
+    return h('form', {
+      class: 'panel stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (!name.value.trim()) return name.focus(), toast('Add your name so people know whose list it is.', { error: true });
+        go.disabled = true;
+        try {
+          const r = await api('POST', '/lists', null, { ownerName: name.value });
+          remember({ kind: 'list', key: r.ownerKey, name: `${name.value.trim()}’s wish list` });
+          store.set('santa:own-share:' + r.shareKey, true);
+          store.set('santa:fresh-list:' + r.ownerKey, true);
+          navigate('/l/' + r.ownerKey);
+        } catch (err) {
+          toast(err.message, { error: true });
+          go.disabled = false;
+        }
+      },
+    },
+      h('h2', null, 'Just want a wish list?'),
+      h('p', { class: 'muted' }, 'Make one and send the link to anyone. They can mark what they’re getting so nobody doubles up, and you’ll never see what’s been claimed.'),
+      field('Your name', name),
+      go);
+  }
+
   function heroEnvelopeSVG() {
     return `<svg viewBox="0 0 150 110" aria-hidden="true"><rect x="3" y="12" width="144" height="94" rx="5" fill="#EEDFC0"/><path d="M3 106 L68 62 M147 106 L82 62" stroke="#D2BD93" stroke-width="1.2"/><path d="M3 17 Q3 12 8 12 H142 Q147 12 147 17 L75 70 Z" fill="#E7D5B0"/><g transform="translate(57 52) scale(.36)">${sealSVG().replace(/^<svg[^>]*>|<\/svg>$/g, '')}</g></svg>`;
   }
@@ -633,15 +691,64 @@
           h('div', { class: 'row', style: 'margin-top:.5rem' },
             h('button', { type: 'button', class: 'btn btn-ghost btn-sm', style: 'padding-left:0', onclick: () => editDetails(st) }, 'Edit details'),
             me ? link('/p/' + me.key, 'Open my own letter', 'btn btn-ghost btn-sm') : null)),
-        banner, stepPeople, stepRules, stepInvite, stepDraw, stepSend, extras
+        banner, stepPeople, stepRules, stepInvite, stepDraw, stepSend, extras,
+        listsPanel(st),
+        h('section', { class: 'panel' },
+          h('h3', null, 'When it’s over'),
+          h('p', { class: 'small muted', style: 'margin-top:.25rem' },
+            g.phonesErasedAt ? 'Phone numbers have been erased. ' : `Phone numbers are erased on ${longDate(g.phonesEraseOn)}. `,
+            'Everyone’s lists stay as long as people keep using them, and everything is deleted after a year with no visits. You can delete it all now.'),
+          h('button', { type: 'button', class: 'btn btn-danger btn-sm', style: 'margin-top:.75rem', onclick: () => deleteExchange(st) }, 'Delete this exchange'))
       ),
-      h('footer', { class: 'foot' }, 'Bookmark this page. It’s the only way back to the organizer tools.')
+      h('footer', { class: 'foot' }, 'Bookmark this page. It’s the only way back to the organizer tools. ', link('/privacy', 'Privacy'))
     );
+  }
+
+  /** After the exchange, everyone's wish lists open to the whole group. */
+  function listsPanel(st) {
+    const g = st.data.group;
+    const openNow = async () => {
+      const ok = await confirmBox('Open everyone’s lists now?', 'Everyone in the exchange will be able to see each other’s wish lists and mark what they’re getting. Nobody sees what’s been claimed on their own list.', 'Open lists');
+      if (!ok) return;
+      try {
+        st.data = await api('POST', '/admin/open-lists', st.key);
+        toast('Everyone’s lists are open.');
+        renderOrganizer(st);
+      } catch (err) {
+        toast(err.message, { error: true });
+      }
+    };
+    if (g.listsOpen) {
+      return h('section', { class: 'panel' },
+        h('h3', null, 'Everyone’s lists are open'),
+        h('p', { class: 'small muted', style: 'margin-top:.25rem' }, 'Everyone in the group can see each other’s wish lists and mark what they’re getting, so they work as Christmas lists too.'),
+        h('button', { type: 'button', class: 'btn btn-outline btn-sm', style: 'margin-top:.75rem', onclick: () => sendSheet(st, 'lists') }, 'Tell everyone'));
+    }
+    return h('section', { class: 'panel' },
+      h('h3', null, 'After the exchange'),
+      h('p', { class: 'small muted', style: 'margin-top:.25rem' }, g.listsOpenOn
+        ? `On ${dayOf(g.listsOpenOn)}, the day after your exchange, everyone’s wish lists open to the whole group so they work as Christmas lists too.`
+        : 'Add an exchange day and everyone’s wish lists open to the whole group the day after. Or open them yourself.'),
+      h('button', { type: 'button', class: 'btn btn-outline btn-sm', style: 'margin-top:.75rem', onclick: openNow }, 'Open them now'));
+  }
+
+  async function deleteExchange(st) {
+    const g = st.data.group;
+    const ok = await confirmBox(`Delete ${g.name}?`, 'Everyone’s links, wish lists and notes are erased right away, and the matches are gone for good. This can’t be undone.', 'Delete everything', 'btn btn-danger');
+    if (!ok) return;
+    try {
+      await api('DELETE', '/admin', st.key);
+      store.set('santa:saved', store.get('santa:saved', []).filter((e) => e.key !== st.key && !st.data.people.some((p) => p.key === e.key)));
+      store.set('santa:flash', `${g.name} is deleted.`);
+      navigate('/');
+    } catch (err) {
+      toast(err.message, { error: true });
+    }
   }
 
   function sendRow(st, p, kind) {
     const g = st.data.group;
-    const stamp = { invite: 'invitedAt', letter: 'letterSentAt', reminder: 'remindedAt' }[kind];
+    const stamp = { invite: 'invitedAt', letter: 'letterSentAt', reminder: 'remindedAt', lists: 'listsTextAt' }[kind];
     const done = p[stamp] && (kind !== 'letter' || p[stamp] >= g.drawnAt);
     const ownLetter = p.isOrganizer && kind === 'letter';
     const ownInvite = p.isOrganizer && kind === 'invite';
@@ -680,12 +787,14 @@
   }
 
   function sendSheet(st, kind) {
-    const title = kind === 'invite' ? 'Text wish-list invites' : 'Send reminders';
-    const intro = kind === 'invite'
-      ? 'Each person gets their private link now so they can start a wish list. When you draw names, their letter shows up at the same link.'
-      : 'A short nudge to check their person’s wish list and update their own.';
+    const title = { invite: 'Text wish-list invites', reminder: 'Send reminders', lists: 'Tell everyone the lists are open' }[kind];
+    const intro = {
+      invite: 'Each person gets their private link now so they can start a wish list. When you draw names, their letter shows up at the same link.',
+      reminder: 'A short nudge to check their person’s wish list and update their own.',
+      lists: 'A text that everyone’s lists are open, with their own link to see them.',
+    }[kind];
     const list = h('div');
-    const fill = () => list.replaceChildren(...st.data.people.filter((p) => !(p.isOrganizer && kind === 'invite')).map((p) => sendRow(st, p, kind)));
+    const fill = () => list.replaceChildren(...st.data.people.filter((p) => !(p.isOrganizer && kind !== 'reminder')).map((p) => sendRow(st, p, kind)));
     fill();
     st.sending = fill;
     dialog(title, [h('p', { class: 'muted' }, intro), list], [{ label: 'Done', cls: 'btn btn-pine' }]).then(() => { st.sending = null; });
@@ -728,8 +837,9 @@
       return errorView(err.message);
     }
     remember({ kind: 'letter', key, name: data.group.name });
-    const pt = { key, data, tab: 'letter', draft: JSON.parse(JSON.stringify(data.wish)), saveTimer: null, saving: false, dirty: false };
+    const pt = { key, data, tab: 'letter', draft: JSON.parse(JSON.stringify(data.wish)), savePath: '/me/wish', saveTimer: null, saving: false, dirty: false };
     if (!data.group.drawnAt) pt.tab = 'wish';
+    if (data.everyone) pt.tab = 'everyone';
     activePt = pt;
     renderParticipant(pt);
   }
@@ -741,7 +851,7 @@
     const pt = activePt;
     if (!pt || !$app().contains(document.querySelector('.tabs'))) return;
     if (document.visibilityState === 'hidden' && pt.dirty) flushSave(pt, true);
-    if (document.visibilityState === 'visible' && pt.tab === 'letter' && !pt.replay) {
+    if (document.visibilityState === 'visible' && pt.tab !== 'wish' && !pt.replay && pt.savePath === '/me/wish') {
       try {
         pt.data = await api('GET', '/me', pt.key);
         if (activePt === pt) renderParticipant(pt);
@@ -762,13 +872,15 @@
     const tabBtn = (id, label, dot) =>
       h('button', { type: 'button', role: 'tab', class: 'tab', 'aria-selected': String(pt.tab === id), onclick: () => { pt.tab = id; renderParticipant(pt); } }, label, dot ? h('span', { class: 'dot', 'aria-label': 'new note' }) : null);
 
-    const body = pt.tab === 'letter' ? letterTab(pt) : wishTab(pt);
+    if (pt.tab === 'everyone' && !data.everyone) pt.tab = 'letter';
+    const body = pt.tab === 'letter' ? letterTab(pt) : pt.tab === 'everyone' ? everyoneTab(pt) : wishTab(pt);
+    const tabs = [tabBtn('letter', 'Your letter'), tabBtn('wish', 'Your list', unreadFromSanta(pt)), data.everyone ? tabBtn('everyone', 'Everyone') : null].filter(Boolean);
     $app().replaceChildren(
       topbar(g.name),
       h('main', { class: 'wrap' },
-        h('div', { class: 'tabs', role: 'tablist' }, tabBtn('letter', 'Your letter'), tabBtn('wish', 'Your wish list', unreadFromSanta(pt))),
+        h('div', { class: 'tabs', role: 'tablist', style: `--tabs:${tabs.length}` }, tabs),
         body),
-      h('footer', { class: 'foot' }, `Organized by ${g.organizerName}. This link is just for you, so don’t forward it.`),
+      h('footer', { class: 'foot' }, `Organized by ${g.organizerName}. This link is just for you, so don’t forward it. `, link('/privacy', 'Privacy')),
       h('div', { class: 'savebar is-quiet', id: 'savebar' }, 'Saved')
     );
   }
@@ -850,42 +962,148 @@
       notesThread(pt, 'giftee'));
   }
 
+  /**
+   * Read-only view of someone's wish list. With onClaim, each idea gets an
+   * "I'm getting this" button; claims by others just say "Claimed".
+   * Returns a container that redraws itself after a claim.
+   */
+  function wishView({ name, wish, budget, claims, onClaim, isNew }) {
+    const box = h('div');
+    let current = claims || {};
+    const draw = () => {
+      const w = wish;
+      const blocks = [];
+      if (w.items.length) {
+        blocks.push(h('ul', { class: 'items' }, w.items.map((it) => {
+          const over = budget && it.price && it.price > budget;
+          const c = current[it.id];
+          let claimRow = null;
+          if (onClaim) {
+            const act = async (claim, btn) => {
+              btn.disabled = true;
+              try {
+                current = await onClaim(it, claim);
+                draw();
+                toast(claim ? `Got it. ${name} won’t see that it’s claimed.` : 'Unclaimed.');
+              } catch (err) {
+                toast(err.message, { error: true });
+                btn.disabled = false;
+              }
+            };
+            if (c?.mine) {
+              claimRow = h('div', { class: 'claim-row' }, h('span', { class: 'tag' }, '✓ You’re getting this'),
+                h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: (e) => act(false, e.currentTarget) }, 'Undo'));
+            } else if (c) {
+              claimRow = h('div', { class: 'claim-row' }, h('span', { class: 'tag tag-wait' }, 'Claimed'));
+            } else {
+              claimRow = h('div', { class: 'claim-row' },
+                h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: (e) => act(true, e.currentTarget) }, 'I’m getting this'));
+            }
+          }
+          const fresh = isNew && isNew(it);
+          return h('li', { class: 'item' + (fresh ? ' is-new' : '') + (c && !c.mine ? ' is-claimed' : '') },
+            fresh ? h('span', { class: 'new-tag' }, 'New') : null,
+            h('div', { class: 'item-top' }, h('span', { class: 'item-title' }, it.title),
+              it.price ? h('span', { class: 'price' + (over ? ' is-over' : '') }, over ? `${money(it.price)}, over limit` : money(it.price)) : null),
+            it.note ? h('p', { class: 'item-note' }, it.note) : null,
+            it.link ? h('a', { class: 'item-link', href: it.link, target: '_blank', rel: 'noopener noreferrer' }, `Open on ${domainOf(it.link)}`) : null,
+            claimRow);
+        })));
+      }
+      if (w.likes.length) {
+        blocks.push(h('h3', { style: 'margin-top:1.5rem' }, `${name} is into`), h('div', { class: 'chips', style: 'margin-top:.5rem' }, w.likes.map((id) => h('span', { class: 'chip chip-static' }, CATEGORY[id] || id))));
+      }
+      const sizes = SIZES.filter(([k]) => w.sizes?.[k]);
+      const favs = FAVORITES.filter(([k]) => w.favorites?.[k]);
+      if (sizes.length || favs.length) {
+        blocks.push(h('h3', { style: 'margin-top:1.5rem' }, 'Good to know'),
+          h('dl', { class: 'facts' }, [...sizes, ...favs].map(([k, label]) => [h('dt', null, label), h('dd', null, w.sizes?.[k] || w.favorites?.[k])])));
+      }
+      if (w.avoid) blocks.push(h('h3', { style: 'margin-top:1.5rem' }, 'Please skip'), h('p', { style: 'margin-top:.25rem' }, w.avoid));
+      if (w.note) blocks.push(h('h3', { style: 'margin-top:1.5rem' }, `A note from ${name}`), h('p', { style: 'margin-top:.25rem' }, w.note));
+      box.replaceChildren(...(blocks.length ? blocks : [h('p', { class: 'empty' }, `${name} hasn’t added anything yet. Check back soon.`)]));
+    };
+    draw();
+    return box;
+  }
+
   function gifteeWishList(g, giftee, pt) {
     const w = giftee.wish;
-    const blocks = [];
     // Ideas added since this Santa last looked get a "New" tag.
     const seenKey = `santa:list-seen:${pt.key}:${g.drawnAt}`;
     const lastSeen = store.get(seenKey, null);
     store.set(seenKey, new Date().toISOString());
     const isNew = (it) => lastSeen && it.addedAt && it.addedAt > lastSeen;
     const newCount = w.items.filter(isNew).length;
-    if (w.items.length) {
-      blocks.push(h('ul', { class: 'items' }, w.items.map((it) => {
-        const over = g.budget && it.price && it.price > g.budget;
-        return h('li', { class: 'item' + (isNew(it) ? ' is-new' : '') },
-          isNew(it) ? h('span', { class: 'new-tag' }, 'New') : null,
-          h('div', { class: 'item-top' }, h('span', { class: 'item-title' }, it.title),
-            it.price ? h('span', { class: 'price' + (over ? ' is-over' : '') }, over ? `${money(it.price)}, over limit` : money(it.price)) : null),
-          it.note ? h('p', { class: 'item-note' }, it.note) : null,
-          it.link ? h('a', { class: 'item-link', href: it.link, target: '_blank', rel: 'noopener noreferrer' }, `Open on ${domainOf(it.link)}`) : null);
-      })));
-    }
-    if (w.likes.length) {
-      blocks.push(h('h3', { style: 'margin-top:1.5rem' }, `${giftee.name} is into`), h('div', { class: 'chips', style: 'margin-top:.5rem' }, w.likes.map((id) => h('span', { class: 'chip chip-static' }, CATEGORY[id] || id))));
-    }
-    const sizes = SIZES.filter(([k]) => w.sizes?.[k]);
-    const favs = FAVORITES.filter(([k]) => w.favorites?.[k]);
-    if (sizes.length || favs.length) {
-      blocks.push(h('h3', { style: 'margin-top:1.5rem' }, 'Good to know'),
-        h('dl', { class: 'facts' }, [...sizes, ...favs].map(([k, label]) => [h('dt', null, label), h('dd', null, w.sizes?.[k] || w.favorites?.[k])])));
-    }
-    if (w.avoid) blocks.push(h('h3', { style: 'margin-top:1.5rem' }, 'Please skip'), h('p', { style: 'margin-top:.25rem' }, w.avoid));
-    if (w.note) blocks.push(h('h3', { style: 'margin-top:1.5rem' }, `A note from ${giftee.name}`), h('p', { style: 'margin-top:.25rem' }, w.note));
-
+    const hasAnything = w.items.length || w.likes.length || w.avoid || w.note;
     return h('section', null,
       h('div', { class: 'section-title' }, h('h2', null, `${giftee.name}’s wish list`), w.updatedAt ? h('span', { class: 'small muted' }, `Updated ${when(w.updatedAt)}`) : null),
       newCount ? h('p', { class: 'small', style: 'margin-top:.25rem;color:var(--cranberry);font-weight:600' }, `${giftee.name} added ${plural(newCount, 'new idea', 'new ideas')} since you last looked.`) : null,
-      blocks.length ? blocks : h('p', { class: 'empty' }, `${giftee.name} hasn’t added anything yet. Their list will show up here as they add to it, so check back. You can also ask them a question below.`));
+      w.items.length ? h('p', { class: 'small muted', style: 'margin-top:.25rem' }, `Tap “I’m getting this” to keep track. ${giftee.name} never sees it.`) : null,
+      hasAnything
+        ? wishView({
+            name: giftee.name, wish: w, budget: g.budget, claims: giftee.claims, isNew,
+            onClaim: async (it, claim) => {
+              const r = await api('POST', '/me/claim', pt.key, { listOf: giftee.id, itemId: it.id, claim });
+              giftee.claims = r.claims;
+              return r.claims;
+            },
+          })
+        : h('p', { class: 'empty' }, `${giftee.name} hasn’t added anything yet. Their list will show up here as they add to it, so check back. You can also ask them a question below.`));
+  }
+
+  // ---------- everyone's lists (after the exchange)
+  function everyoneTab(pt) {
+    const { data } = pt;
+    const g = data.group;
+    const people = data.everyone || [];
+    return h('section', null,
+      h('div', { style: 'padding-top:1rem' },
+        h('h1', null, 'Everyone’s lists'),
+        h('p', { class: 'lede', style: 'margin-top:.5rem' }, 'Everyone’s wish lists are open to the group now, so they work as Christmas lists too. Mark what you’re getting so nobody doubles up.'),
+        h('p', { class: 'small muted', style: 'margin-top:.5rem' }, 'Nobody sees what’s been claimed on their own list.')),
+      h('div', { class: 'people-lists' }, people.map((p) => {
+        const claimed = Object.keys(p.claims || {}).length;
+        const summary = p.wish.items.length ? `${plural(p.wish.items.length, 'idea', 'ideas')}${claimed ? `, ${claimed} claimed` : ''}` : 'No ideas yet';
+        return h('details', { class: 'person-list' },
+          h('summary', null, h('span', { class: 'avatar', 'aria-hidden': 'true' }, initial(p.name)),
+            h('span', null, h('span', { class: 'person-name' }, p.name), h('span', { class: 'person-meta' }, summary))),
+          wishView({
+            name: p.name, wish: p.wish, budget: null, claims: p.claims,
+            onClaim: async (it, claim) => {
+              const r = await api('POST', '/me/claim', pt.key, { listOf: p.id, itemId: it.id, claim });
+              p.claims = r.claims;
+              return r.claims;
+            },
+          }));
+      })));
+  }
+
+  // ---------- sharing a list with anyone
+  function shareSection(getKey) {
+    const textBtn = h('a', { class: 'btn btn-primary btn-sm', href: '#', 'aria-disabled': 'true' }, 'Text my list');
+    const copyBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm', disabled: true }, 'Copy link');
+    let url = '';
+    getKey().then((key) => {
+      if (!key) return;
+      store.set('santa:own-share:' + key, true);
+      url = `${origin()}/s/${key}`;
+      textBtn.href = smsHref('', `Here’s my wish list: ${url}`);
+      textBtn.removeAttribute('aria-disabled');
+      copyBtn.disabled = false;
+    }).catch(() => {});
+    textBtn.addEventListener('click', (e) => {
+      if (!url) return e.preventDefault();
+      if (DEMO) {
+        e.preventDefault();
+        toast('On your real site, this opens Messages with your list’s link ready to send.');
+      }
+    });
+    copyBtn.addEventListener('click', async () => toast((await copyText(url)) ? 'Link copied.' : 'Couldn’t copy on this device.'));
+    return h('section', { class: 'panel' },
+      h('h3', null, 'Share your list'),
+      h('p', { class: 'small muted', style: 'margin-top:.25rem' }, 'Send it to anyone: grandparents, coworkers, friends. They can mark what they’re getting so nobody doubles up, and you’ll never see what’s been claimed.'),
+      h('div', { class: 'row', style: 'margin-top:.75rem' }, textBtn, copyBtn));
   }
 
   // ---------- anonymous notes
@@ -930,6 +1148,26 @@
   function wishTab(pt) {
     const { data } = pt;
     const g = data.group;
+    const budgetLine = g.budget ? `The spending limit is ${money(g.budget)}.` : 'There’s no spending limit.';
+    const themeLine = g.theme ? ` This year’s theme is ${g.theme}.` : '';
+    const openLine = g.listsOpen
+      ? ' Everyone in the group can see your list now, too. You won’t see what they’ve claimed.'
+      : g.listsOpenOn ? ` After the exchange, on ${dayOf(g.listsOpenOn)}, everyone in the group can see it too, so it works as your Christmas list.` : '';
+    return h('section', null,
+      h('div', { style: 'padding-top:1rem' },
+        h('h1', null, g.drawnAt ? 'Your wish list' : `Hi, ${data.me.name}`),
+        g.drawnAt ? null : h('p', { class: 'lede', style: 'margin-top:.5rem' }, `${g.organizerName} is organizing ${g.name}. Add a few gift ideas and tap the things you’re into. Once names are drawn, you’ll get a text, and your sealed letter will show up on this same page.`),
+        h('p', { class: 'muted', style: 'margin-top:.5rem' }, `Your Secret Santa will see everything here, including anything you add later.${openLine} ${budgetLine}${themeLine} Changes save on their own.`)),
+      g.drawnAt && data.withSanta.length ? notesThread(pt, 'santa') : null,
+      wishEditor(pt, { budget: g.budget, giver: 'your Santa' }),
+      shareSection(async () => data.shareKey || (data.shareKey = (await api('POST', '/me/share', pt.key)).shareKey)),
+      g.drawnAt && !data.withSanta.length ? notesThread(pt, 'santa') : null
+    );
+  }
+
+  /** The editable parts of a wish list, shared by exchange members and standalone lists. */
+  function wishEditor(pt, { budget, giver }) {
+    const g = { budget };
     const w = pt.draft;
     const changed = () => scheduleSave(pt);
 
@@ -948,7 +1186,7 @@
           h('div', { class: 'item-top' }, h('span', { class: 'item-title' }, it.title), it.price ? h('span', { class: 'price' + (over ? ' is-over' : '') }, money(it.price)) : null),
           it.note ? h('p', { class: 'item-note' }, it.note) : null,
           it.link ? h('a', { class: 'item-link', href: it.link, target: '_blank', rel: 'noopener noreferrer' }, `Open on ${domainOf(it.link)}`) : null,
-          over ? h('p', { class: 'small muted' }, `That’s over the ${money(g.budget)} limit. Fine as an idea, but your Santa may pick something smaller.`) : null,
+          over ? h('p', { class: 'small muted' }, `That’s over the ${money(g.budget)} limit. Fine as an idea, but ${giver} may pick something smaller.`) : null,
           h('div', { class: 'item-actions' },
             h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { pt.editingItem = it.id; renderItems(); } }, 'Edit'),
             h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => {
@@ -958,7 +1196,7 @@
               toast(`Removed “${removed.title}”.`, { action: 'Undo', onAction: () => { w.items.splice(i, 0, removed); renderItems(); changed(); } });
             } }, 'Remove')));
       }));
-      if (!w.items.length) itemsBox.replaceChildren(h('li', { class: 'empty' }, 'No ideas yet. Add a few things you’d love. Links help your Santa find the exact one.'));
+      if (!w.items.length) itemsBox.replaceChildren(h('li', { class: 'empty' }, `No ideas yet. Add a few things you’d love. Links help ${giver} find the exact one.`));
     };
     renderItems();
 
@@ -991,20 +1229,12 @@
     w.sizes = w.sizes || {};
     w.favorites = w.favorites || {};
 
-    const budgetLine = g.budget ? `The spending limit is ${money(g.budget)}.` : 'There’s no spending limit.';
-    const themeLine = g.theme ? ` This year’s theme is ${g.theme}.` : '';
-
-    return h('section', null,
-      h('div', { style: 'padding-top:1rem' },
-        h('h1', null, g.drawnAt ? 'Your wish list' : `Hi, ${data.me.name}`),
-        g.drawnAt ? null : h('p', { class: 'lede', style: 'margin-top:.5rem' }, `${g.organizerName} is organizing ${g.name}. Add a few gift ideas and tap the things you’re into. Once names are drawn, you’ll get a text, and your sealed letter will show up on this same page.`),
-        h('p', { class: 'muted', style: 'margin-top:.5rem' }, `Your Secret Santa will see everything here, including anything you add later. ${budgetLine}${themeLine} Changes save on their own.`)),
-      g.drawnAt && data.withSanta.length ? notesThread(pt, 'santa') : null,
+    return h('div', null,
       h('div', { class: 'section-title' }, h('h2', null, 'Gift ideas'), h('span', { class: 'small muted' }, w.items.length ? plural(w.items.length, 'idea', 'ideas') : '')),
       itemsBox,
       addBox,
       h('div', { class: 'section-title' }, h('h2', null, 'Things I’m into')),
-      h('p', { class: 'small muted', style: 'margin-top:.25rem' }, 'Tap all that fit. Your Santa uses these when your list runs out.'),
+      h('p', { class: 'small muted', style: 'margin-top:.25rem' }, `Tap all that fit. These help ${giver} when your list runs out.`),
       h('div', { class: 'chips', style: 'margin-top:.75rem' }, likeChips),
       h('div', { class: 'section-title' }, h('h2', null, 'Sizes')),
       h('div', { class: 'field-row', style: 'margin-top:.75rem' }, SIZES.map(([k, label, ph]) => field(label, bound(w.sizes, k, { placeholder: ph, maxlength: 40 })))),
@@ -1013,8 +1243,7 @@
       h('div', { class: 'section-title' }, h('h2', null, 'Anything to skip?')),
       h('textarea', { style: 'margin-top:.75rem', maxlength: 500, 'aria-label': 'Anything to skip', placeholder: 'Allergies, things you already have, no more mugs…', oninput: (e) => { w.avoid = e.target.value; changed(); } }, w.avoid || ''),
       h('div', { class: 'section-title' }, h('h2', null, 'Anything else?')),
-      h('textarea', { style: 'margin-top:.75rem', maxlength: 600, 'aria-label': 'Anything else your Santa should know', placeholder: 'I’ve been wanting to get into watercolor…', oninput: (e) => { w.note = e.target.value; changed(); } }, w.note || ''),
-      g.drawnAt && !data.withSanta.length ? notesThread(pt, 'santa') : null
+      h('textarea', { style: 'margin-top:.75rem', maxlength: 600, 'aria-label': 'Anything else people should know', placeholder: 'I’ve been wanting to get into watercolor…', oninput: (e) => { w.note = e.target.value; changed(); } }, w.note || '')
     );
   }
 
@@ -1065,9 +1294,9 @@
     const snapshot = JSON.parse(JSON.stringify(pt.draft));
     try {
       if (leaving && !window.__SANTA_LOCAL_API__) {
-        await fetch('/api/me/wish', { method: 'PUT', keepalive: true, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pt.key }, body: JSON.stringify({ wish: snapshot }) });
+        await fetch('/api' + pt.savePath, { method: 'PUT', keepalive: true, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pt.key }, body: JSON.stringify({ wish: snapshot }) });
       } else {
-        const r = await api('PUT', '/me/wish', pt.key, { wish: snapshot });
+        const r = await api('PUT', pt.savePath, pt.key, { wish: snapshot });
         pt.data.wish = r.wish;
       }
       if (!pt.dirty) {
@@ -1083,12 +1312,145 @@
     }
   }
 
+  // ================================================================ STANDALONE LIST (owner)
+  async function viewListOwner(key) {
+    loadingView();
+    let data;
+    try {
+      data = await api('GET', '/list', key);
+    } catch (err) {
+      return errorView(err.message);
+    }
+    remember({ kind: 'list', key, name: `${data.list.ownerName}’s wish list` });
+    store.set('santa:own-share:' + data.shareKey, true);
+    const pt = { key, data, draft: JSON.parse(JSON.stringify(data.wish)), savePath: '/list/wish', saveTimer: null, saving: false, dirty: false };
+    activePt = pt;
+    renderListOwner(pt);
+  }
+
+  function renderListOwner(pt) {
+    const { data, key } = pt;
+    const url = `${origin()}/l/${key}`;
+    const fresh = store.get('santa:fresh-list:' + key, false);
+    const rename = async () => {
+      const input = h('input', { type: 'text', value: data.list.ownerName, maxlength: 40 });
+      const ok = await dialog('Your name', [field('Shown at the top of your list', input)], [{ label: 'Cancel', value: false, cls: 'btn btn-ghost' }, { label: 'Save', value: true, cls: 'btn btn-pine' }]);
+      if (!ok) return;
+      try {
+        const r = await api('PATCH', '/list', key, { ownerName: input.value });
+        data.list = r.list;
+        remember({ kind: 'list', key, name: `${r.list.ownerName}’s wish list` });
+        renderListOwner(pt);
+      } catch (err) {
+        toast(err.message, { error: true });
+      }
+    };
+    const remove = async () => {
+      const ok = await confirmBox('Delete your list?', 'Your list and its share link stop working right away. This can’t be undone.', 'Delete list', 'btn btn-danger');
+      if (!ok) return;
+      try {
+        await api('DELETE', '/list', key);
+        store.set('santa:saved', store.get('santa:saved', []).filter((e) => e.key !== key));
+        store.set('santa:flash', 'Your list is deleted.');
+        navigate('/');
+      } catch (err) {
+        toast(err.message, { error: true });
+      }
+    };
+    $app().replaceChildren(
+      topbar('Wish list'),
+      h('main', { class: 'wrap' },
+        h('section', { style: 'padding-top:1rem' },
+          h('h1', null, `${data.list.ownerName}’s wish list`),
+          h('p', { class: 'muted', style: 'margin-top:.5rem' }, 'Add ideas, then share the link. People can mark what they’re getting so nobody doubles up, and you’ll never see what’s been claimed. Changes save on their own.'),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', style: 'padding-left:0', onclick: rename }, 'Change name')),
+        fresh
+          ? h('section', { class: 'panel panel-dark stack' },
+              h('h3', null, 'Save this page'),
+              h('p', { class: 'muted' }, 'This link is how you get back in to edit your list. Bookmark it, or copy it somewhere safe. The share link below is the one to send people.'),
+              h('div', { class: 'row' },
+                h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async () => toast((await copyText(url)) ? 'Edit link copied.' : 'Couldn’t copy. Copy it from the address bar.') }, 'Copy edit link'),
+                h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { store.set('santa:fresh-list:' + key, false); renderListOwner(pt); } }, 'Done')))
+          : null,
+        shareSection(async () => data.shareKey),
+        wishEditor(pt, { budget: null, giver: 'people' }),
+        h('section', { class: 'panel', style: 'margin-top:2rem' },
+          h('h3', null, 'Delete your list'),
+          h('p', { class: 'small muted', style: 'margin-top:.25rem' }, 'Lists are deleted automatically after a year with no visits. You can delete yours now.'),
+          h('button', { type: 'button', class: 'btn btn-danger btn-sm', style: 'margin-top:.75rem', onclick: remove }, 'Delete this list'))),
+      h('footer', { class: 'foot' }, 'Bookmark this page. It’s how you edit your list. ', link('/privacy', 'Privacy')),
+      h('div', { class: 'savebar is-quiet', id: 'savebar' }, 'Saved')
+    );
+  }
+
+  // ================================================================ SHARED LIST (anyone with the link)
+  async function viewShared(key) {
+    loadingView();
+    let data;
+    try {
+      data = await api('GET', '/shared', key, undefined, { 'x-claimer': deviceClaimer() });
+    } catch (err) {
+      return errorView(err.message);
+    }
+    const own = store.get('santa:own-share:' + key, false);
+    if (!own) remember({ kind: 'shared', key, name: `${data.ownerName}’s wish list` });
+    $app().replaceChildren(
+      topbar(data.groupName || 'Wish list'),
+      h('main', { class: 'wrap' },
+        h('section', { style: 'padding-top:1rem' },
+          h('h1', null, `${data.ownerName}’s wish list`),
+          own
+            ? h('p', { class: 'panel', style: 'margin-top:1rem' }, 'This is your own list, so anything people have claimed is hidden from you. This is the link to send people.')
+            : h('p', { class: 'lede', style: 'margin-top:.5rem' }, `Getting something for ${data.ownerName}? Tap “I’m getting this” so nobody doubles up. ${data.ownerName} won’t see it.`)),
+        own
+          ? wishView({ name: data.ownerName, wish: data.wish, budget: null, claims: {} })
+          : wishView({
+              name: data.ownerName, wish: data.wish, budget: null, claims: data.claims,
+              onClaim: async (it, claim) => (await api('POST', '/shared/claim', key, { itemId: it.id, claim }, { 'x-claimer': deviceClaimer() })).claims,
+            })),
+      h('footer', { class: 'foot' }, 'Want a list like this? ', link('/', 'Make your own'), ' — it’s free. ', link('/privacy', 'Privacy'))
+    );
+  }
+
+  // ================================================================ PRIVACY PAGE
+  function viewPrivacy() {
+    const section = (title, ...paras) => h('section', { style: 'margin-top:2rem' }, h('h2', null, title), paras.map((t) => h('p', { style: 'margin-top:.5rem' }, t)));
+    $app().replaceChildren(
+      topbar(),
+      h('main', { class: 'wrap', style: 'max-width:34rem' },
+        h('h1', { style: 'padding-top:1rem' }, 'Privacy'),
+        h('p', { class: 'lede', style: 'margin-top:.75rem' }, 'This site keeps only what an exchange or a wish list needs, and lets you delete it anytime.'),
+        section('What’s stored',
+          'For an exchange: its name, spending limit, day and place, and each person’s first name and mobile number as typed in by the organizer. For everyone: wish lists, interests, sizes and notes people add themselves, anonymous notes between a Santa and their person, which ideas have been claimed, and when each page was last opened.'),
+        section('Who can see what',
+          'The organizer sees names, numbers, and whether each person has started a wish list or opened their letter. The organizer never sees who drew whom.',
+          'During the exchange, each person sees only their own match and that person’s wish list. Anonymous notes never show who the Santa is.',
+          'The day after the exchange day, everyone in the exchange can see each other’s wish lists. Organizers can also open them sooner.',
+          'Anyone with a list’s share link can see that list and mark ideas as claimed. Nobody ever sees what’s been claimed on their own list, and nobody sees who claimed what.',
+          'Anyone with a private link can open that page, so private links shouldn’t be forwarded.'),
+        section('Texts',
+          'This site never sends texts on its own. The organizer sends each one from their own phone.'),
+        section('No ads, no selling',
+          'Nothing is sold or shared, and there are no ads or trackers. Visitor addresses are never stored; only a scrambled fingerprint is kept for a day to stop people from creating hundreds of exchanges or lists.'),
+        section('Deleting',
+          'Phone numbers are erased 30 days after the exchange day, or 120 days after the exchange was created if no day was set. Exchanges and wish lists are deleted after a year with no visits.',
+          'Organizers can delete an exchange anytime with Delete this exchange at the bottom of the organizer page, and list owners can delete their own list. That erases everything right away.',
+          SITE.contact ? `Questions, or want something removed? Email ${SITE.contact}.` : 'Want something removed sooner? Ask your organizer to delete the exchange, or delete your own list.'),
+        h('p', { style: 'margin-top:2rem' }, link('/', 'Back to the start page', 'btn btn-outline'))
+      ),
+      h('footer', { class: 'foot' }, 'Secret Santa')
+    );
+  }
+
   // ================================================================ boot
   function start() {
     const path = currentPath();
-    const m = /^\/(o|p)\/([A-Za-z0-9]{10,40})\/?$/.exec(path);
+    if (/^\/privacy\/?$/.test(path)) return viewPrivacy();
+    const m = /^\/(o|p|l|s)\/([A-Za-z0-9]{10,40})\/?$/.exec(path);
     if (m && m[1] === 'o') return viewOrganizer(m[2]);
     if (m && m[1] === 'p') return viewParticipant(m[2]);
+    if (m && m[1] === 'l') return viewListOwner(m[2]);
+    if (m && m[1] === 's') return viewShared(m[2]);
     return viewLanding();
   }
 
