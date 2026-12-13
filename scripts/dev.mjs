@@ -37,7 +37,7 @@ http.createServer(async (req, res) => {
       return;
     }
     let file = url.pathname;
-    if (file === '/' || file === '/privacy' || /^\/(o|p)\//.test(file)) file = '/index.html';
+    if (file === '/' || file === '/privacy' || /^\/(o|p|l|s)\//.test(file)) file = '/index.html';
     const full = normalize(join(publicDir, file));
     if (!full.startsWith(publicDir)) throw new Error('bad path');
     const body = await readFile(full);

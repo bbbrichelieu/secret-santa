@@ -207,7 +207,7 @@ input::placeholder, textarea::placeholder { color: #A3967F; }
 
 /* ---------- participant: tabs ---------- */
 .tabs {
-  display: grid; grid-template-columns: 1fr 1fr;
+  display: grid; grid-template-columns: repeat(var(--tabs, 2), 1fr);
   background: var(--gold-soft); border-radius: 999px; padding: 4px; margin: 1.25rem 0 0.5rem;
 }
 .tab {
@@ -425,3 +425,23 @@ input::placeholder, textarea::placeholder { color: #A3967F; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- claiming ("I'm getting this") ---------- */
+.claim-row { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.625rem; flex-wrap: wrap; }
+.item.is-claimed { opacity: 0.6; }
+.item.is-claimed .item-title { text-decoration: line-through; text-decoration-color: var(--ink-soft); }
+
+/* ---------- everyone's lists ---------- */
+.people-lists { margin-top: 1.25rem; display: grid; gap: 0.625rem; }
+.person-list { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md); padding: 0 1rem; }
+.person-list > summary {
+  display: grid; grid-template-columns: 40px 1fr auto; gap: 0.75rem; align-items: center;
+  min-height: 64px; cursor: pointer; list-style: none;
+}
+.person-list > summary::-webkit-details-marker { display: none; }
+.person-list > summary::after { content: ""; width: 10px; height: 10px; border-right: 2px solid var(--ink-soft); border-bottom: 2px solid var(--ink-soft); transform: rotate(45deg); margin-right: 6px; transition: transform .2s; }
+.person-list[open] > summary::after { transform: rotate(-135deg); }
+.person-list > summary .person-name, .person-list > summary .person-meta { display: block; }
+.person-list[open] { padding-bottom: 1rem; }
+.person-list .items { margin-top: 0; }
+.person-list .item { background: var(--sheet); }

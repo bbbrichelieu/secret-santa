@@ -16,6 +16,16 @@
   status = 200
 
 [[redirects]]
+  from = "/l/*"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/s/*"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
   from = "/privacy"
   to = "/index.html"
   status = 200
@@ -35,6 +45,16 @@
 
 [[headers]]
   for = "/p/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/l/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/s/*"
   [headers.values]
     X-Robots-Tag = "noindex, nofollow"
 

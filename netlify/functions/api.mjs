@@ -18,7 +18,8 @@ export default async (req, context) => {
     }
   }
   const store = blobStore(storeNameFor(context?.deploy?.context));
-  const { status, data } = await handleApi({ method: req.method, path, token, body, clientIp: context?.ip || '' }, store);
+  const claimer = req.headers.get('x-claimer') || '';
+  const { status, data } = await handleApi({ method: req.method, path, token, body, clientIp: context?.ip || '', claimer }, store);
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
